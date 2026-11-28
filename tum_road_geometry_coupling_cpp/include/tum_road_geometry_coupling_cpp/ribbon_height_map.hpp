@@ -438,8 +438,9 @@ public:
     const auto ni = static_cast<std::int64_t>(std::floor(v));
     const double a = u - std::floor(u), b = v - std::floor(v);
     double h00, h01, h10, h11;
+    const auto next_si = si + 1 == ns_ ? 0u : si + 1;
     if (!at(si, ni, h00) || !at(si, ni + 1, h01) ||
-        !at((si + 1) % ns_, ni, h10) || !at((si + 1) % ns_, ni + 1, h11))
+        !at(next_si, ni, h10) || !at(next_si, ni + 1, h11))
       return {};
     return {(1 - a) * ((1 - b) * h00 + b * h01) + a * ((1 - b) * h10 + b * h11),
             ((1 - b) * (h10 - h00) + b * (h11 - h01)) / ds_,
