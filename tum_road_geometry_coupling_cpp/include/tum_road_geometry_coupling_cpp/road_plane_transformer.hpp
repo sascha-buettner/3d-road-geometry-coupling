@@ -37,6 +37,10 @@ public:
   CurvilinearPoseWithDiagnostics
   project_point(CartesianPose2D const &road_plane_pose) const;
 
+  bool on_current_segment(double sigma) const {
+    return sigma >= 0. && sigma <= current_segment_.sigma_m.tail(1)[0];
+  }
+
 private:
   inline static const std::size_t DEFAULT_SEGMENT_LENGTH = 100;
   inline static const double REBUILD_RATIO = 0.8;

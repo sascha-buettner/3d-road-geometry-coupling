@@ -76,12 +76,15 @@ RoadPlaneGeometryTransformer::calculate_road_plane_segment(
 }
 void RoadPlaneGeometryTransformer::extend_road_plane_segment(
     CartesianPose2D const &current_pose_road_plane) {
-  // Match onto the road plane ref line to get n and the index
-  auto matching_result =
-      current_segment_.ref_line->convert_to_sn_and_get_idx_global_2d(
-          current_pose_road_plane.x_m, current_pose_road_plane.y_m,
-          current_pose_road_plane.yaw_rad);
-  size_t local_idx = std::get<1>(matching_result);
+  // Projection beyond either endpoint can yield an extrapolated fractional index.
+  // Choose an existing sample as the root of the next local road plane segment.
+  const auto match = current_segment_.ref_line->convert_to_sn_and_get_idx_global(
+      current_pose_road_plane.x_m, current_pose_road_plane.y_m, 0.,
+      current_pose_road_plane.yaw_rad);
+  const float last = static_cast<float>(current_segment_.sigma_m.size() - 1);
+  const float index = std::get<1>(match);
+  if (!std::isfinite(index)) return;
+  auto local_idx = static_cast<std::size_t>(std::clamp(index, 0.f, last));
   local_idx =
       local_idx > lookbehind_points_ ? local_idx - lookbehind_points_ : 0;
   double sigma_start = current_segment_.sigma_m[local_idx];
