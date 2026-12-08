@@ -46,7 +46,7 @@ inline LoadedTracks load_tracks_from_pkg_config()
 {
   auto track_handler = tam::common::RaceTrackHandler::from_pkg_config();
   return LoadedTracks{
-    track_data_from_common_track(*track_handler->create_raceline_track()),
+    track_data_from_common_track(*track_handler->get_track_handler("sim")),
     track_data_from_common_track(*track_handler->create_pitlane())};
 }
 }  // namespace tam::road_geometry_coupling::component_internal
