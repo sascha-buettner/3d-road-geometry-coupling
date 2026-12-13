@@ -64,6 +64,8 @@ public:
   /// is kept stable so client code can invoke projection routines directly.
   tam::helpers::cosy::CurvilinearCosySharedPtr get_cosy_handle() const { return cosy_; }
 
+  Eigen::Vector3d to_cartesian(double s, double n) const;
+
   double track_length() const { return data_.s_m.empty() ? 0.0 : data_.s_m.back(); }
 
 private:

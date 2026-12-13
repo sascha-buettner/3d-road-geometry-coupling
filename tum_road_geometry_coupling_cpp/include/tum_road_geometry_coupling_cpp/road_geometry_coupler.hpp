@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <tum_helpers_cpp/coordinate_system/curvilinear_cosy.hpp>
 
@@ -71,6 +72,22 @@ public:
   tam::types::control::AccelerationwithCovariances
   get_transformed_acceleration() const;
   VehicleLoad get_vehicle_load() const;
+  bool has_world_state() const { return disabled_ || road_plane_transformer_ != nullptr; }
+  /// Select the physical reference for the main lap before initializing the chart.
+  void set_main_reference(TrackData reference);
+  const Track &main_reference() const { return *raceline_; }
+  bool on_main_reference() const { return active_track_ == raceline_.get(); }
+  std::optional<CurvilinearPose> project_road_coordinates(const CartesianPose2D &point) const;
+  /// Update the shared chart for the supplied dynamics state before querying contacts.
+  bool prepare_projection(const tam::types::control::Odometry &odometry);
+  /// Forward-project a point in the current road plane without advancing the chart.
+  struct ProjectedRoadPoint {
+    Eigen::Vector3d position;
+    double heading_rad;
+  };
+  ProjectedRoadPoint project_road_point(const CartesianPose2D &point) const;
+  void reset_projection();
+  std::uint64_t projection_revision() const { return projection_revision_; }
   // Debug method
   tam::tsl::LoggerAccessInterface::SharedPtr get_logger() const;
   // Get shared pointer to param manager
@@ -138,6 +155,7 @@ private:
   Track *active_track_ = nullptr;
   CurvilinearPose *active_track_matching_result_ = nullptr;
   std::size_t track_max_idx_ = 0;
+  std::uint64_t projection_revision_ = 0;
   std::size_t track_switch_req_count_ = 0; // Only shift after 10 times
 
   // Helper to disable the module.

@@ -2,6 +2,43 @@
 
 #include "tum_road_geometry_coupling_cpp/road_plane_transformer.hpp"
 namespace tam::road_geometry_coupling {
+namespace {
+CartesianPose2D compose(const CartesianPose2D &a, const CartesianPose2D &b) {
+  const double c = std::cos(a.yaw_rad), s = std::sin(a.yaw_rad);
+  return {a.x_m + c * b.x_m - s * b.y_m, a.y_m + s * b.x_m + c * b.y_m,
+          a.yaw_rad + b.yaw_rad};
+}
+CartesianPose2D inverse(const CartesianPose2D &pose) {
+  return compose({0., 0., -pose.yaw_rad}, {-pose.x_m, -pose.y_m, 0.});
+}
+} // namespace
+
+CartesianPose2D RoadPlaneGeometryTransformer::developed_pose(std::int64_t index) const {
+  const auto size = static_cast<std::int64_t>(track_max_idx_);
+  auto lap = index / size;
+  auto point = index % size;
+  if (point < 0) {
+    point += size;
+    --lap;
+  }
+  auto lap_transform = developed_lap_.back();
+  if (lap < 0) lap_transform = inverse(lap_transform);
+  CartesianPose2D origin{};
+  for (auto count = std::abs(lap); count > 0; count /= 2) {
+    if (count % 2) origin = compose(origin, lap_transform);
+    lap_transform = compose(lap_transform, lap_transform);
+  }
+  return compose(origin, developed_lap_[point]);
+}
+
+void RoadPlaneGeometryTransformer::set_segment(std::int64_t root_index) {
+  const auto size = static_cast<std::int64_t>(track_max_idx_);
+  const auto wrapped = static_cast<std::size_t>((root_index % size + size) % size);
+  current_segment_ = calculate_road_plane_segment(
+      compose(chart_origin_, developed_pose(root_index)), wrapped);
+  unwrapped_root_index_ = root_index;
+}
+
 RoadPlaneGeometryTransformer::RoadPlaneSegment
 RoadPlaneGeometryTransformer::calculate_road_plane_segment(
     CartesianPose2D const &road_plane_starting_pose,
@@ -87,18 +124,7 @@ void RoadPlaneGeometryTransformer::extend_road_plane_segment(
   auto local_idx = static_cast<std::size_t>(std::clamp(index, 0.f, last));
   local_idx =
       local_idx > lookbehind_points_ ? local_idx - lookbehind_points_ : 0;
-  double sigma_start = current_segment_.sigma_m[local_idx];
-
-  CartesianPose2D root_pose;
-  auto start_pose =
-      current_segment_.ref_line->convert_to_cartesian(sigma_start, 0, 0);
-  root_pose.x_m = start_pose[0];
-  root_pose.y_m = start_pose[1];
-  root_pose.yaw_rad = start_pose[2];
-
-  current_segment_ = calculate_road_plane_segment(
-      root_pose,
-      wrap_index(current_segment_.root_idx + local_idx, track_max_idx_));
+  set_segment(unwrapped_root_index_ + static_cast<std::int64_t>(local_idx));
 }
 void RoadPlaneGeometryTransformer::calculate_curvilinear_pose(
     CartesianPose2D const &pose, CurvilinearPoseWithDiagnostics &result) {
@@ -106,6 +132,11 @@ void RoadPlaneGeometryTransformer::calculate_curvilinear_pose(
   if (result.diagnostics.current_local_index >
       REBUILD_RATIO * DEFAULT_SEGMENT_LENGTH) {
     extend_road_plane_segment(pose);
+    result = project_point(pose);
+  } else if (result.diagnostics.current_local_index < 0. &&
+             lookbehind_points_ > 0) {
+    set_segment(unwrapped_root_index_ -
+                static_cast<std::int64_t>(DEFAULT_SEGMENT_LENGTH / 2));
     result = project_point(pose);
   }
 }
@@ -172,30 +203,24 @@ RoadPlaneGeometryTransformer::RoadPlaneGeometryTransformer(
       delta_s * std::sin(root_pose_road_plane.yaw_rad) -
       curvilinear_pose_on_track.n_m * std::cos(root_pose_road_plane.yaw_rad);
 
-  // Integrate backwards with the same circular arcs used in forward segment
-  // construction. This reserves physical space behind the vehicle at the seam.
-  for (std::size_t k = 0; k < lookbehind_points_; ++k) {
-    const auto previous = (root_index + track_max_idx_ - 1) % track_max_idx_;
-    const double ds =
-        root_index == 0
-            ? track_->s_coord().back() - track_->s_coord()[previous]
-            : track_->s_coord()[root_index] - track_->s_coord()[previous];
-    const double curvature =
-        .5 * (track_->omega_z()[root_index] + track_->omega_z()[previous]);
-    const double angle = root_pose_road_plane.yaw_rad - ds * curvature;
-    double lon = ds, lat = 0.;
-    if (std::abs(curvature) > 1e-6) {
-      lon = std::sin(curvature * ds) / curvature;
-      lat = (1 - std::cos(curvature * ds)) / curvature;
-    }
-    root_pose_road_plane.x_m -= lon * std::cos(angle) - lat * std::sin(angle);
-    root_pose_road_plane.y_m -= lon * std::sin(angle) + lat * std::cos(angle);
-    root_pose_road_plane.yaw_rad = angle;
-    root_index = previous;
+  // Develop one lap from the immutable reference. The road plane of a 3D
+  // ribbon need not close; repeat its rigid lap transform, independently of
+  // the segment rebuild locations or the sequence of vehicle samples.
+  const auto &stations = track_->s_coord();
+  const auto &curvatures = track_->omega_z();
+  developed_lap_.resize(track_max_idx_ + 1);
+  for (std::size_t i = 1; i <= track_max_idx_; ++i) {
+    const double ds = stations[i] - stations[i - 1];
+    const double k = (curvatures[i - 1] + curvatures[i % track_max_idx_]) * .5;
+    const double angle = ds * k;
+    const CartesianPose2D arc = std::abs(k) > 1e-6
+        ? CartesianPose2D{std::sin(angle) / k, (1. - std::cos(angle)) / k, angle}
+        : CartesianPose2D{ds, 0., angle};
+    developed_lap_[i] = compose(developed_lap_[i - 1], arc);
   }
-  // Now calculate the segment starting from the corresponding root pose
-  current_segment_ =
-      calculate_road_plane_segment(root_pose_road_plane, root_index);
+  chart_origin_ = compose(root_pose_road_plane, inverse(developed_pose(root_index)));
+  set_segment(static_cast<std::int64_t>(root_index) -
+              static_cast<std::int64_t>(lookbehind_points_));
 }
 RoadPlaneGeometryTransformer::CurvilinearPoseWithDiagnostics
 RoadPlaneGeometryTransformer::transform_to_global_curvilinear_pose(

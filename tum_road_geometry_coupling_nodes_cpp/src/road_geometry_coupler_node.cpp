@@ -30,6 +30,8 @@ void RoadGeometryCouplerNode::init_after_model()
     tam::pmg::connect_param_manager_to_ros_cb(this, model_->get_param_manager());
   tam::pmg::declare_ros_params_from_param_manager(this, model_->get_param_manager().get());
 
+  if (declare_parameter("external_world_state", false)) return;
+
   auto qos = tam::ros::get_qos(tam::ros::TopicType::DEFAULT);
 
   odometry_sub_.subscribe(

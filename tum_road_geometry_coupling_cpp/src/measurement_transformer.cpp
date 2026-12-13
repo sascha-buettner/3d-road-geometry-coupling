@@ -112,14 +112,9 @@ void MeasurementTransformer::transform_position()
 {
   double const s = global_position_.s_m;
   double const n = global_position_.n_m;
-  // Replicates tam::common::Track::sn2cartesian: interpolate the per-point
-  // precomputed (and per-point normalized) normal components at s, then add
-  // n * normal to the reference line point.
-  global_cartesian_odometry_.position_m.x = track_->ref_line_x(s) + n * track_->normal_x(s);
-  global_cartesian_odometry_.position_m.y = track_->ref_line_y(s) + n * track_->normal_y(s);
-  // Add z track plus road plane z to be able to consider heave dynamics
-  global_cartesian_odometry_.position_m.z =
-    track_->ref_line_z(s) + n * track_->normal_z(s) + road_plane_odometry_.position_m.z;
+  const auto point = track_->to_cartesian(s, n);
+  global_cartesian_odometry_.position_m = {
+    point.x(), point.y(), point.z() + road_plane_odometry_.position_m.z};
 }
 void MeasurementTransformer::transform_orientation()
 {

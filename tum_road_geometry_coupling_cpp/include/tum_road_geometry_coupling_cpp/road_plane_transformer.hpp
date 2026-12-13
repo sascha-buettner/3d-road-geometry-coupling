@@ -1,6 +1,8 @@
 // Copyright 2025 Simon Sagmeister
 #pragma once
+#include <cstdint>
 #include <memory>
+#include <vector>
 #include <tum_helpers_cpp/coordinate_system/curvilinear_cosy.hpp>
 
 #include "tum_helpers_cpp/numerical.hpp"
@@ -59,6 +61,12 @@ private:
   Track const *track_ = nullptr;
   std::size_t track_max_idx_ = 0;
   std::size_t lookbehind_points_ = 0;
+  std::int64_t unwrapped_root_index_ = 0;
+  std::vector<CartesianPose2D> developed_lap_;
+  CartesianPose2D chart_origin_{};
+
+  CartesianPose2D developed_pose(std::int64_t index) const;
+  void set_segment(std::int64_t root_index);
 
 protected: // Make this protected to be able to use this in a child class for
            // debugging purposes

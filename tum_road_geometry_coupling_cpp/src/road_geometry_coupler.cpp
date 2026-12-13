@@ -24,22 +24,12 @@ void RoadGeometryCoupler::step() {
     return;
   }
 
-  if (!road_plane_transformer_) {
-    // Try to init everything
-    bool init_success = init();
-    if (!init_success)
-      return;
-  }
+  if (!input_acceleration_valid_)
+    return;
 
   auto step_start_time = std::chrono::steady_clock::now();
-
-  // Transform the road_plane position to the global cartesian position
-  auto curvilinear_pose =
-      road_plane_transformer_->transform_to_global_curvilinear_pose(
-          to_cartesian_pose_2d(input_odometry_road_plane_));
-
-  global_curvilinear_track_position_ = curvilinear_pose.pose;
-  road_plane_transformer_diagnostics_ = curvilinear_pose.diagnostics;
+  if (!prepare_projection(input_odometry_road_plane_))
+    return;
 
   // Transform the measurements from road plane to global cartesian
   measurement_transformer_->set_inputs(global_curvilinear_track_position_,
@@ -83,6 +73,7 @@ void RoadGeometryCoupler::step() {
   // Check if a track switch has to be done for the future.
   bool track_switch_done = switch_active_track(odometry_global_cartesian_);
   if (track_switch_done) {
+    ++projection_revision_;
     // Recreate the measurement transformer
     measurement_transformer_ = std::make_unique<MeasurementTransformer>(
         active_track_, measurement_transformer_params_);
@@ -90,16 +81,72 @@ void RoadGeometryCoupler::step() {
     // Recreate the Road Plane Transformer
     road_plane_transformer_ = std::make_unique<RoadPlaneGeometryTransformer>(
         active_track_, *active_track_matching_result_,
-        to_cartesian_pose_2d(input_odometry_road_plane_));
+        to_cartesian_pose_2d(input_odometry_road_plane_),
+        static_cast<std::size_t>(lookbehind_points_));
   }
   additional_debug_info_.track_switch_done = track_switch_done;
 }
+void RoadGeometryCoupler::set_main_reference(TrackData reference) {
+  auto main = std::make_unique<Track>(std::move(reference));
+  reset_projection();
+  raceline_ = std::move(main);
+}
+
+std::optional<CurvilinearPose> RoadGeometryCoupler::project_road_coordinates(
+    const CartesianPose2D &point) const {
+  if (!road_plane_transformer_) return std::nullopt;
+  const auto match = road_plane_transformer_->project_point(point);
+  if (!road_plane_transformer_->on_current_segment(match.diagnostics.current_sigma))
+    return std::nullopt;
+  return match.pose;
+}
+
+bool RoadGeometryCoupler::prepare_projection(
+    const tam::types::control::Odometry &odometry) {
+  if (disabled_)
+    return false;
+  set_odometry(odometry);
+  if (!road_plane_transformer_ && !init())
+    return false;
+  const auto match = road_plane_transformer_->transform_to_global_curvilinear_pose(
+      to_cartesian_pose_2d(odometry));
+  global_curvilinear_track_position_ = match.pose;
+  road_plane_transformer_diagnostics_ = match.diagnostics;
+  return true;
+}
+
+RoadGeometryCoupler::ProjectedRoadPoint RoadGeometryCoupler::project_road_point(
+    const CartesianPose2D &point) const {
+  const auto match = road_plane_transformer_->project_point(point).pose;
+  const double theta = active_track_->theta(match.s_m);
+  const double mu = active_track_->mu(match.s_m);
+  const Eigen::Vector3d direction =
+      std::cos(match.chi_rad) * Eigen::Vector3d(
+          std::cos(theta) * std::cos(mu), std::sin(theta) * std::cos(mu), -std::sin(mu)) +
+      std::sin(match.chi_rad) * Eigen::Vector3d(
+          active_track_->normal_x(match.s_m), active_track_->normal_y(match.s_m),
+          active_track_->normal_z(match.s_m));
+  return {active_track_->to_cartesian(match.s_m, match.n_m),
+          std::atan2(direction.y(), direction.x())};
+}
+
+void RoadGeometryCoupler::reset_projection() {
+  ++projection_revision_;
+  road_plane_transformer_.reset();
+  measurement_transformer_.reset();
+  active_track_ = nullptr;
+  active_track_matching_result_ = nullptr;
+  track_switch_req_count_ = 0;
+  input_odometry_valid_ = input_acceleration_valid_ = false;
+  additional_debug_info_ = {};
+}
+
 /// Init by doing a global matching and calculating the first road plane segment
 /// starting from the active race line.
 /// Returns true if the init was successful, false otherwise.
 bool RoadGeometryCoupler::init() {
   // Do not init if there was not an odometry or an acceleration set
-  if (!input_odometry_valid_ || !input_acceleration_valid_)
+  if (!input_odometry_valid_)
     return false;
 
   // Lambda function for checking if we are on track

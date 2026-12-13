@@ -3,7 +3,7 @@
 #include <rclcpp_components/register_node_macro.hpp>
 
 #include "tum_road_geometry_coupling_nodes_cpp/road_geometry_coupler_node.hpp"
-#include "track_data_loader.hpp"
+#include "tum_road_geometry_coupling_nodes_cpp/track_data_loader.hpp"
 // Component-shaped wrapper: rclcpp_components requires a constructor that
 // takes only a NodeOptions. The track is loaded here via track_handler_cpp
 // and the resulting TrackData is forwarded to the actual node constructor.

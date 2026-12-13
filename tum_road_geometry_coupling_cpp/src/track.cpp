@@ -124,4 +124,9 @@ bool Track::on_track_global(double x, double y, double z, double z_range, double
   double const n = sn_vec[1];
   return (n >= w_right - margin) && (n <= w_left + margin);
 }
+Eigen::Vector3d Track::to_cartesian(double s, double n) const
+{
+  return Eigen::Vector3d(ref_line_x(s), ref_line_y(s), ref_line_z(s)) +
+         n * Eigen::Vector3d(normal_x(s), normal_y(s), normal_z(s));
+}
 }  // namespace tam::road_geometry_coupling
