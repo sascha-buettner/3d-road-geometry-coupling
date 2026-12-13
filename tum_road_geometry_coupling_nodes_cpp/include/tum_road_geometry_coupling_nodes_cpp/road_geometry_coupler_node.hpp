@@ -3,6 +3,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <rclcpp/rclcpp.hpp>
 #include <string>
 
@@ -57,6 +58,7 @@ private:
     nav_msgs::msg::Odometry::ConstSharedPtr odom,
     geometry_msgs::msg::AccelWithCovarianceStamped::ConstSharedPtr accel);
   void step(const builtin_interfaces::msg::Time & stamp);
+  std::optional<rclcpp::Time> last_input_stamp_;
 
   message_filters::Subscriber<nav_msgs::msg::Odometry> odometry_sub_;
   message_filters::Subscriber<geometry_msgs::msg::AccelWithCovarianceStamped> accel_sub_;

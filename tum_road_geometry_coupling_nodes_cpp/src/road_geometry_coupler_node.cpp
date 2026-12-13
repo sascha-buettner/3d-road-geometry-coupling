@@ -63,7 +63,10 @@ void RoadGeometryCouplerNode::on_sub_inputs(
 }
 void RoadGeometryCouplerNode::step(const builtin_interfaces::msg::Time & stamp)
 {
-  model_->step();
+  const rclcpp::Time input_stamp(stamp);
+  const double elapsed_s = last_input_stamp_ ? (input_stamp - *last_input_stamp_).seconds() : 0.;
+  last_input_stamp_ = input_stamp;
+  model_->step(elapsed_s);
   // Preserve the acquisition time for consumers combining these with model readouts.
   auto odom_msg = tam::type_conversions::odometry_msg_from_type(model_->get_transformed_odometry());
   auto accel_msg = tam::type_conversions::accel_with_covariance_stamped_msg_from_type(

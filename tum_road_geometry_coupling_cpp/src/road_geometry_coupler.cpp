@@ -1,4 +1,5 @@
 // Copyright 2025 Simon Sagmeister
+#include <algorithm>
 #include <chrono>
 #include "tum_road_geometry_coupling_cpp/logging.hpp"
 #include <tum_road_geometry_coupling_cpp/road_geometry_coupler.hpp>
@@ -14,7 +15,7 @@ bool RoadGeometryCoupler::check_on_track_global(
                                odometry.position_m.z,
                                std::numeric_limits<double>::infinity(), 0.0);
 }
-void RoadGeometryCoupler::step() {
+void RoadGeometryCoupler::step(double elapsed_s) {
   if (disabled_) {
     // If the module is disabled, do not do any calculations and just return the
     // input values
@@ -26,6 +27,11 @@ void RoadGeometryCoupler::step() {
 
   if (!input_acceleration_valid_)
     return;
+
+  if (transition_height_offset_m_ != 0. && transition_height_rate_mps_ > 0. && elapsed_s > 0.) {
+    const double limit = transition_height_rate_mps_ * elapsed_s;
+    transition_height_offset_m_ -= std::clamp(transition_height_offset_m_, -limit, limit);
+  }
 
   auto step_start_time = std::chrono::steady_clock::now();
   if (!prepare_projection(input_odometry_road_plane_))
@@ -70,8 +76,9 @@ void RoadGeometryCoupler::step() {
       match_track_windowed(*pitlane_, current_pitlane_pose_);
 
   log_debug_information();
-  // Check if a track switch has to be done for the future.
-  bool track_switch_done = switch_active_track(odometry_global_cartesian_);
+  // Keep the emitted height at the handoff and let the next chart converge from it.
+  const double world_height = odometry_global_cartesian_.position_m.z + transition_height_offset_m_;
+  const bool track_switch_done = switch_active_track(odometry_global_cartesian_);
   if (track_switch_done) {
     ++projection_revision_;
     // Recreate the measurement transformer
@@ -83,7 +90,15 @@ void RoadGeometryCoupler::step() {
         active_track_, *active_track_matching_result_,
         to_cartesian_pose_2d(input_odometry_road_plane_),
         static_cast<std::size_t>(lookbehind_points_));
+    if (transition_height_rate_mps_ > 0.) {
+      const auto new_pose = road_plane_transformer_->project_point(
+          to_cartesian_pose_2d(input_odometry_road_plane_)).pose;
+      const double new_road_height = active_track_->to_cartesian(new_pose.s_m, new_pose.n_m).z();
+      transition_height_offset_m_ =
+          world_height - input_odometry_road_plane_.position_m.z - new_road_height;
+    }
   }
+  odometry_global_cartesian_.position_m.z = world_height;
   additional_debug_info_.track_switch_done = track_switch_done;
 }
 void RoadGeometryCoupler::set_main_reference(TrackData reference) {
@@ -126,8 +141,9 @@ RoadGeometryCoupler::ProjectedRoadPoint RoadGeometryCoupler::project_road_point(
       std::sin(match.chi_rad) * Eigen::Vector3d(
           active_track_->normal_x(match.s_m), active_track_->normal_y(match.s_m),
           active_track_->normal_z(match.s_m));
-  return {active_track_->to_cartesian(match.s_m, match.n_m),
-          std::atan2(direction.y(), direction.x())};
+  auto position = active_track_->to_cartesian(match.s_m, match.n_m);
+  position.z() += transition_height_offset_m_;
+  return {position, std::atan2(direction.y(), direction.x())};
 }
 
 void RoadGeometryCoupler::reset_projection() {
@@ -137,6 +153,7 @@ void RoadGeometryCoupler::reset_projection() {
   active_track_ = nullptr;
   active_track_matching_result_ = nullptr;
   track_switch_req_count_ = 0;
+  transition_height_offset_m_ = 0.;
   input_odometry_valid_ = input_acceleration_valid_ = false;
   additional_debug_info_ = {};
 }
@@ -159,13 +176,6 @@ bool RoadGeometryCoupler::init() {
   if (!(is_on_track || is_on_pitlane))
     return false;
 
-  // Set the current track with preference to the racetrack
-  if (is_on_track) {
-    set_active_track(raceline_.get(), &current_raceline_pose_);
-  } else if (is_on_pitlane) {
-    set_active_track(pitlane_.get(), &current_pitlane_pose_);
-  }
-
   auto do_initial_track_matching = [this](Track const &track) {
     // Do a global matching to the track
     return CurvilinearPose(
@@ -181,6 +191,23 @@ bool RoadGeometryCoupler::init() {
   // Same for pitlane, do a global matching for the first time to init the
   // position
   current_pitlane_pose_ = do_initial_track_matching(*pitlane_);
+
+  // At a grade-separated overlap, the starting heading identifies the intended route.
+  bool start_on_main = is_on_track;
+  if (is_on_track && is_on_pitlane && switch_max_height_difference_m_ > 0.) {
+    const auto &main = current_raceline_pose_;
+    const auto &pit = current_pitlane_pose_;
+    const double height_difference = raceline_->to_cartesian(main.s_m, main.n_m).z() -
+                                     pitlane_->to_cartesian(pit.s_m, pit.n_m).z();
+    if (std::abs(height_difference) > switch_max_height_difference_m_) {
+      start_on_main = std::abs(main.chi_rad) <= std::abs(pit.chi_rad);
+    }
+  }
+  if (start_on_main) {
+    set_active_track(raceline_.get(), &current_raceline_pose_);
+  } else {
+    set_active_track(pitlane_.get(), &current_pitlane_pose_);
+  }
 
   // Create the measurement transformer
   measurement_transformer_ = std::make_unique<MeasurementTransformer>(
@@ -253,11 +280,7 @@ bool RoadGeometryCoupler::switch_active_track(
   }
 
   if (is_on_track && is_on_pitlane) {
-    // Vehicle is on both, just switch if the heading diff is small enough
-    // Could fail in the future
-    // Workaround - Switching the track is probably not intended when the jump
-    // in the heading is bigger than 10 deg Then its probably an overpass or the
-    // raceline is very far off.
+    // Prefer the main ribbon through an overlap when it is close and aligned.
     if ((std::abs(matching_for_desired_track->chi_rad) > 0.1) ||
         std::abs(matching_for_desired_track->n_m) > 5.0) {
       track_switch_req_count_ = 0;
@@ -270,6 +293,18 @@ bool RoadGeometryCoupler::switch_active_track(
     track_switch_req_count_ = 0;
     return false;
   }
+  // Reject another deck even when only the candidate contains the vehicle in XY.
+  if (switch_max_height_difference_m_ > 0.) {
+    const auto &candidate = *matching_for_desired_track;
+    const double candidate_height = desired_track->to_cartesian(candidate.s_m, candidate.n_m).z();
+    const double active_height = global_cartesian_odometry.position_m.z -
+                                 input_odometry_road_plane_.position_m.z;
+    if (std::abs(candidate_height - active_height) > switch_max_height_difference_m_) {
+      track_switch_req_count_ = 0;
+      return false;
+    }
+  }
+
   track_switch_req_count_++;
   // Block the track switch until 10 consequitve switches would have been done
   // To avoid frequent tracks switches in case of numerical instabilites
@@ -302,6 +337,7 @@ RoadGeometryCoupler::get_param_manager() const {
   return param_manager_;
 }
 void RoadGeometryCoupler::log_debug_information() {
+  value_logger_->log("track_handling/transition_height_offset_m", transition_height_offset_m_);
   value_logger_->log("track_handling/pitlane_active",
                      active_track_ == pitlane_.get());
   value_logger_->log("track_handling/raceline_active",

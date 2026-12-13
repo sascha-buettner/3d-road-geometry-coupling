@@ -40,6 +40,14 @@ public:
         tam::pmg::ParameterType::BOOL,
         "Allow automatic switching onto the auxiliary pitlane");
     param_manager_->declare_parameter(
+        "road_plane.switch_max_height_difference_m", &switch_max_height_difference_m_,
+        0., tam::pmg::ParameterType::DOUBLE,
+        "Maximum unblended road height difference for a ribbon switch. Zero leaves it unset.");
+    param_manager_->declare_parameter(
+        "road_plane.transition_height_rate_mps", &transition_height_rate_mps_,
+        0., tam::pmg::ParameterType::DOUBLE,
+        "Maximum rate of the world height correction after a ribbon switch. Zero leaves it unset.");
+    param_manager_->declare_parameter(
         "road_plane.lookbehind_points", &lookbehind_points_, std::int64_t{0},
         tam::pmg::ParameterType::INTEGER,
         "Reference points reserved behind the chart origin");
@@ -62,8 +70,8 @@ public:
   /// internal track-switching logic effectively becomes a no-op.
   explicit RoadGeometryCoupler(TrackData const &track_data)
       : RoadGeometryCoupler(TrackData(track_data), TrackData(track_data)) {}
-  // Step method
-  void step();
+  /// Advance the transform and the world height correction by the sample interval.
+  void step(double elapsed_s = 0.);
   void set_odometry(tam::types::control::Odometry const &odometry);
   void set_acceleration(
       tam::types::control::AccelerationwithCovariances const &acceleration);
@@ -161,6 +169,9 @@ private:
   // Helper to disable the module.
   bool disabled_ = false;
   bool allow_pitlane_switching_ = true;
+  double switch_max_height_difference_m_ = 0.;
+  double transition_height_rate_mps_ = 0.;
+  double transition_height_offset_m_ = 0.;
   bool initial_pose_enabled_ = false;
   std::int64_t lookbehind_points_ = 0;
   CartesianPose2D initial_pose_{0., 0., 0.};
